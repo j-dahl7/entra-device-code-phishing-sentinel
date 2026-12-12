@@ -55,12 +55,17 @@ function Invoke-AzCli {
 }
 
 function Invoke-AzCliJson {
-  param([Parameter(Mandatory)][string[]]$Arguments, [switch]$NotFoundIsNull)
+  param([Parameter(Mandatory)][string[]]$Arguments, [switch]$NotFoundIsNull, [switch]$RequireObject)
   $text = Invoke-AzCli -Arguments $Arguments -NotFoundIsNull:$NotFoundIsNull
   if ($null -eq $text -and $NotFoundIsNull) { return $null }
   if ([string]::IsNullOrWhiteSpace($text)) { throw 'Azure CLI returned an empty JSON response.' }
-  try { return $text | ConvertFrom-Json -ErrorAction Stop }
+  try { $parsed = $text | ConvertFrom-Json -NoEnumerate -ErrorAction Stop }
   catch { throw 'Azure CLI returned invalid JSON.' }
+  # Only the explicit Graph not-found signal above is proof of absence.
+  if (($RequireObject -or $NotFoundIsNull) -and $parsed -isnot [System.Management.Automation.PSCustomObject]) {
+    throw 'Azure CLI returned an unexpected JSON shape. Expected one object.'
+  }
+  return $parsed
 }
 
 function Get-VerifiedPagedValues {
@@ -78,7 +83,7 @@ function Get-VerifiedPagedValues {
     if (-not $seen.Add($nextUrl) -or $seen.Count -gt 100) { throw 'Inventory pagination repeated or exceeded 100 pages; results are incomplete.' }
     $arguments = @('rest', '--method', 'GET', '--url', $nextUrl, '--only-show-errors', '-o', 'json')
     if ($Headers.Count) { $arguments += @('--headers') + $Headers }
-    $page = Invoke-AzCliJson -Arguments $arguments
+    $page = Invoke-AzCliJson -Arguments $arguments -RequireObject
     if ($page.value -isnot [array]) { throw 'Inventory response did not contain a value array.' }
     foreach ($value in $page.value) {
       if ($null -eq $value) { throw 'Inventory contained a null record.' }

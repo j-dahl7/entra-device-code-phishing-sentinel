@@ -284,7 +284,10 @@ function Assert-RuleInventory {
       if (-not ($rule.properties.PSObject.Properties.Name -contains 'enabled')) {
         throw ('Rule ID {0} did not return an enabled property.' -f $definition.Id)
       }
-      $actualEnabled = [bool]$rule.properties.enabled
+      if ($rule.properties.enabled -isnot [bool]) {
+        throw ('Rule ID {0} did not return a Boolean enabled property.' -f $definition.Id)
+      }
+      $actualEnabled = $rule.properties.enabled
       $expectedEnabledValue = [bool]$ExpectedEnabled
       if ($actualEnabled -ne $expectedEnabledValue) {
         throw ('Rule ID {0} enabled state is {1}, expected {2}.' -f $definition.Id, $actualEnabled, $expectedEnabledValue)
