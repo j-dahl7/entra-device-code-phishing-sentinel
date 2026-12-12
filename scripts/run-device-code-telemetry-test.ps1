@@ -292,6 +292,21 @@ if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
 
 $TenantId = Assert-GuidValue -Name 'TenantId' -Value $TenantId
 $ClientId = Assert-GuidValue -Name 'ClientId' -Value $ClientId
+# Fail closed before any authorization request. Use the retained deployment outputs.
+$receiptPath = $env:DEVICE_CODE_LAB_RECEIPT
+if (-not $receiptPath -or -not (Test-Path -LiteralPath $receiptPath -PathType Leaf) -or
+    $env:DEVICE_CODE_LAB_RECEIPT_HASH -notmatch '^[a-f0-9]{64}$') { throw 'A verified deployment receipt is required.' }
+$rawReceipt = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $receiptPath).Path)
+$hash = [Security.Cryptography.SHA256]::Create()
+try { $digest = [BitConverter]::ToString($hash.ComputeHash($rawReceipt)).Replace('-', '') }
+finally { $hash.Dispose() }
+if ($digest -ne $env:DEVICE_CODE_LAB_RECEIPT_HASH) { throw 'Deployment receipt digest mismatch.' }
+$receipt = [Text.Encoding]::UTF8.GetString($rawReceipt) | ConvertFrom-Json
+if ($receipt.ownerTag.value -cne 'NineLives.Owner:EntraDeviceCodePhishingSentinel:v1' -or
+    $receipt.deploymentTenantId.value -ne $TenantId -or $receipt.clientId.value -ne $ClientId) {
+  throw 'Deployment receipt does not identify this tenant and client.'
+}
+$expectedLabUser = Assert-GuidValue -Name 'receipt user' -Value $receipt.expectedLabUserObjectId.value
 $context = Invoke-AzCliJson -Arguments @('account', 'show', '--only-show-errors', '-o', 'json')
 $contextTenantId = Assert-GuidValue -Name 'Azure CLI tenant ID' -Value ([string]$context.tenantId)
 if (-not $contextTenantId.Equals($TenantId, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -306,6 +321,7 @@ $null = Assert-GuidValue -Name 'Azure CLI user object ID' -Value ([string]$graph
 if ([string]::IsNullOrWhiteSpace([string]$graphUser.userPrincipalName)) {
   throw 'Microsoft Graph did not return a user principal name for the Azure CLI identity.'
 }
+if ($graphUser.id -ne $expectedLabUser) { throw 'Signed-in account differs from the deployment receipt.' }
 Assert-NotPrivilegedAccount -UserId ([string]$graphUser.id) -Skip:$SkipPrivilegedRoleCheck
 
 $userAgent = 'NineLivesLab/1.0 (run:{0})' -f $RunId

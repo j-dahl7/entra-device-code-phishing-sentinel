@@ -118,7 +118,6 @@ class StaticSafetyContractTests(unittest.TestCase):
             "Resolve-SingleObject",
             "displayName eq",
             "userPrincipalName eq",
-            "LabUserObjectId",
             "TapProvisionerObjectId",
             "ValidateSet('applications', 'servicePrincipals', 'users')",
             # The delegated grant is read by exact ID and by exact-ID
@@ -397,6 +396,14 @@ class PowerShellPreflightRuntimeTests(unittest.TestCase):
                           }} | ConvertTo-Json -Compress -Depth 5
                           return
                         }}
+                        if ($url -like '*servicePrincipals/{SP_OBJECT_ID}/appRoleAssignedTo*') {{
+                          $who = if ($env:MOCK_MODE -eq 'assignment-other') {{ '{OTHER_OBJECT_ID}' }} else {{ '{LAB_USER_OBJECT_ID}' }}
+                          return (@{{value=@(@{{principalId=$who;principalType='User';resourceId='{SP_OBJECT_ID}';appRoleId='00000000-0000-0000-0000-000000000000'}})}} | ConvertTo-Json -Depth 5 -Compress)
+                        }}
+                        if ($url -like '*servicePrincipals/{SP_OBJECT_ID}/appRoleAssignments*') {{
+                          if ($env:MOCK_MODE -eq 'assignment-outbound') {{ return '{{"value":[{{"id":"foreign"}}]}}' }}
+                          return '{{"value":[]}}'
+                        }}
                         if ($url -like '*servicePrincipals/{SP_OBJECT_ID}/oauth2PermissionGrants*') {{
                           $listedIds = @(switch ($env:MOCK_MODE) {{
                             'graph-legacy' {{ }}
@@ -431,6 +438,7 @@ class PowerShellPreflightRuntimeTests(unittest.TestCase):
                             'grant-wide-scope' {{ $grant.scope = '{GRANT_SCOPE} Mail.Read' }}
                             'grant-all-principals' {{ $grant.consentType = 'AllPrincipals'; $grant.principalId = $null }}
                             'grant-foreign-client' {{ $grant.clientId = '{OTHER_OBJECT_ID}' }}
+                            'grant-other' {{ $grant.principalId = '{OTHER_OBJECT_ID}' }}
                           }}
                           $grant | ConvertTo-Json -Compress -Depth 5
                           return
@@ -460,6 +468,9 @@ class PowerShellPreflightRuntimeTests(unittest.TestCase):
                               'DeviceCodeTelemetry',
                               'NoSecrets'
                             )
+                            appRoleAssignmentRequired = $true
+                            passwordCredentials = @(if ($env:MOCK_MODE -eq 'sp-credential') {{ 'foreign' }})
+                            keyCredentials = @()
                             servicePrincipalType = 'Application'
                             appOwnerOrganizationId = '{TENANT_ID}'
                           }} | ConvertTo-Json -Compress -Depth 5
@@ -498,6 +509,7 @@ class PowerShellPreflightRuntimeTests(unittest.TestCase):
             )
             environment = {
                 **os.environ,
+                "DEVICE_CODE_LAB_USER_OBJECT_ID": LAB_USER_OBJECT_ID,
                 "MOCK_CALL_LOG": str(call_log),
                 "MOCK_MODE": mode,
             }
@@ -620,6 +632,10 @@ class PowerShellPreflightRuntimeTests(unittest.TestCase):
             # A grant exists but the operator did not supply its recorded ID.
             ("graph-owned", False, "no PermissionGrantId was supplied"),
             # The recorded grant no longer has the shape the template creates.
+            ("grant-other", True, "grant principal ID mismatch"),
+            ("assignment-other", True, "Unexpected service principal assignment"),
+            ("assignment-outbound", True, "Unexpected service principal assignment"),
+            ("sp-credential", True, "Service principal credentials"),
             ("grant-wide-scope", True, "does not carry exactly the scopes"),
             ("grant-all-principals", True, "only grants Principal consent"),
             ("grant-foreign-client", True, "delegated permission grant client ID mismatch"),

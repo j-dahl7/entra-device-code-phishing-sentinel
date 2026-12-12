@@ -42,6 +42,8 @@ param(
   [Parameter(Mandatory = $false)]
   [string]$PermissionGrantId = $env:DEVICE_CODE_LAB_GRANT_ID,
 
+  [string]$LabUserObjectId = $env:DEVICE_CODE_LAB_USER_OBJECT_ID,
+
   [Parameter(Mandatory = $false)]
   [switch]$Execute,
 
@@ -55,7 +57,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $ownerTag = 'NineLives.Owner:EntraDeviceCodePhishingSentinel:v1'
 $expectedApplicationTags = @()
 $applicationSelect = 'id,appId,displayName,uniqueName,tags,signInAudience,isFallbackPublicClient,publicClient,passwordCredentials,keyCredentials'
-$servicePrincipalSelect = 'id,appId,displayName,tags,servicePrincipalType,appOwnerOrganizationId'
+$servicePrincipalSelect = 'id,appId,displayName,tags,servicePrincipalType,appOwnerOrganizationId,passwordCredentials,keyCredentials,appRoleAssignmentRequired'
 # The only delegated grant infra/lab-app.bicep creates: Principal consent on
 # Microsoft Graph for the two scopes the telemetry generator requests.
 $permissionGrantSelect = 'id,clientId,consentType,principalId,resourceId,scope'
@@ -212,6 +214,7 @@ function Assert-LabPermissionGrant {
     throw ('Refusing cleanup: delegated permission grant {0} has consentType "{1}". The lab template only grants Principal consent.' -f $PermissionGrantId, $Grant.consentType)
   }
   $null = Assert-GuidValue -Name 'delegated permission grant principalId' -Value ([string]$Grant.principalId)
+  Assert-ExactId -Kind 'grant principal' -Expected $LabUserObjectId -Actual ([string]$Grant.principalId)
 
   $actualScopes = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
   foreach ($scopeValue in (([string]$Grant.scope) -split '\s+')) {
@@ -257,6 +260,7 @@ $ClientId = Assert-GuidValue -Name 'ClientId' -Value $ClientId
 $AppObjectId = Assert-GuidValue -Name 'AppObjectId' -Value $AppObjectId
 $ServicePrincipalObjectId = Assert-GuidValue -Name 'ServicePrincipalObjectId' -Value $ServicePrincipalObjectId
 $UniqueName = Assert-LabUniqueName -Value $UniqueName
+$LabUserObjectId = Assert-GuidValue -Name 'LabUserObjectId' -Value $LabUserObjectId
 # A deployment made before the template granted consent has no grant ID. It is
 # accepted only when the service principal holds no delegated grant at all.
 if ([string]::IsNullOrWhiteSpace($PermissionGrantId)) {
@@ -329,6 +333,18 @@ if ($servicePrincipal) {
 Assert-ExactId -Kind 'service principal object' -Expected $ServicePrincipalObjectId -Actual ([string]$servicePrincipal.id)
 Assert-ExactId -Kind 'service principal client' -Expected $ClientId -Actual ([string]$servicePrincipal.appId)
 Assert-OwnershipTags -Kind 'service principal' -Object $servicePrincipal
+if ($servicePrincipal.passwordCredentials -isnot [array] -or $servicePrincipal.keyCredentials -isnot [array] -or
+    $servicePrincipal.passwordCredentials.Count -or $servicePrincipal.keyCredentials.Count -or $servicePrincipal.appRoleAssignmentRequired -ne $true) {
+  throw 'Service principal credentials or required-assignment settings are missing or unexpected.'
+}
+$spUrl = New-GraphUrl -Collection 'servicePrincipals' -ObjectId $ServicePrincipalObjectId
+$assigned = @(Get-VerifiedPagedValues -InitialUrl "$spUrl/appRoleAssignedTo" -NextLinkProperty '@odata.nextLink')
+$outbound = @(Get-VerifiedPagedValues -InitialUrl "$spUrl/appRoleAssignments" -NextLinkProperty '@odata.nextLink')
+if ($outbound.Count -or $assigned.Count -ne 1 -or $assigned[0].principalId -ne $LabUserObjectId -or
+    $assigned[0].principalType -ne 'User' -or $assigned[0].resourceId -ne $ServicePrincipalObjectId -or
+    $assigned[0].appRoleId -ne '00000000-0000-0000-0000-000000000000') {
+  throw 'Unexpected service principal assignment. No deletes were attempted.'
+}
 
 if ($servicePrincipal.servicePrincipalType -and $servicePrincipal.servicePrincipalType -ne 'Application') {
   throw ('Refusing cleanup: service principal {0} has unexpected type "{1}".' -f $ServicePrincipalObjectId, $servicePrincipal.servicePrincipalType)
