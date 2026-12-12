@@ -1,33 +1,48 @@
-let SigninLogs = datatable(TimeGenerated:datetime, UserId:string, UserPrincipalName:string, ResultType:string, ResultDescription:string, CorrelationId:string, SessionId:string, IPAddress:string, AppDisplayName:string, AppId:string, UserAgent:string, AuthenticationProtocol:string)
+let Fixture = datatable(TimeGenerated:datetime, UserId:string, UserPrincipalName:string, ResultType:string, ResultDescription:string, CorrelationId:string, SessionId:string, IPAddress:string, AppDisplayName:string, AppId:string, UserAgent:string, AuthenticationProtocol:string)
 [
     datetime(2026-04-25T14:00:00Z), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "alex@contoso.com", "50199", "User is required to authorize device code", "corr-001", "sess-001", "203.0.113.50", "LAB - Nine Lives Device Code Telemetry", "11111111-1111-4111-8111-111111111111", "NineLivesLab/1.0", "deviceCode",
     datetime(2026-04-25T14:03:12Z), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "alex@contoso.com", "0", "Success", "corr-001", "sess-001", "203.0.113.50", "LAB - Nine Lives Device Code Telemetry", "11111111-1111-4111-8111-111111111111", "NineLivesLab/1.0", "deviceCode",
     datetime(2026-04-25T14:45:22Z), "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "casey@contoso.com", "0", "Success", "corr-002", "sess-002", "198.51.100.8", "Microsoft Azure CLI", "04b07795-8ddb-461a-bbee-02f9e1bf7b46", "AzureCLI", "deviceCode"
 ];
+// Split the pair between the two local fixture tables and include an unrelated protocol.
+let SigninLogs = Fixture
+    | where ResultType == "50199"
+    | extend AADTenantId = "tenant-a";
+let AADNonInteractiveUserSignInLogs = union
+    (Fixture | where ResultType == "0" | extend AADTenantId = "tenant-a"),
+    (Fixture | extend AuthenticationProtocol = "oAuth2", AADTenantId = "tenant-b");
 let Window = 5m;
 // No client-ID-only suppression, including Azure CLI and Azure PowerShell.
 // Display names are attacker-controlled. A familiar client does not make this correlation safe.
+let DeviceCodeEvents =
+    union
+        (SigninLogs | extend EventIngested = TimeGenerated),
+        (AADNonInteractiveUserSignInLogs | extend EventIngested = TimeGenerated)
+    | where AuthenticationProtocol =~ "deviceCode"
+    | extend TenantKey = tolower(AADTenantId), UserKey = tolower(UserId), ClientKey = tolower(AppId)
+    | where isnotempty(TenantKey) and isnotempty(UserKey) and isnotempty(ClientKey) and isnotempty(CorrelationId)
+    | extend SessionId = tostring(column_ifexists("SessionId", "")), Result = iff(ResultType =~ "Success", "0", tostring(ResultType));
 let Interrupts =
-    SigninLogs
-    | where ResultType == "50199" or ResultDescription has "50199"
-    | extend UserKey = tolower(UserId)
-    | where isnotempty(UserKey) and isnotempty(CorrelationId)
-    | project InterruptTime = TimeGenerated, UserKey, UserPrincipalName,
-        CorrelationId, SessionId, IPAddress, AppDisplayName, AppId, UserAgent;
+    DeviceCodeEvents
+    | where Result == "50199"
+    | project InterruptTime = TimeGenerated, InterruptIngested = EventIngested, UserKey, UserPrincipalName,
+        CorrelationId, TenantKey, ClientKey, SessionId, IPAddress, AppDisplayName, AppId, UserAgent;
 let Successes =
-    SigninLogs
-    | where ResultType == "0"
-    | extend UserKey = tolower(UserId)
-    | where isnotempty(UserKey) and isnotempty(CorrelationId)
-    | project SuccessTime = TimeGenerated, UserKey, CorrelationId,
+    DeviceCodeEvents
+    | where Result == "0"
+    | project SuccessTime = TimeGenerated, SuccessIngested = EventIngested, UserKey, CorrelationId, TenantKey, ClientKey,
         SuccessSessionId = SessionId, SuccessIP = IPAddress,
         SuccessApp = AppDisplayName, SuccessAppId = AppId,
         SuccessUserAgent = UserAgent;
 Interrupts
-| join kind=inner Successes on UserKey, CorrelationId
+| join kind=inner Successes on UserKey, CorrelationId, TenantKey, ClientKey
 | where SuccessTime between (InterruptTime .. InterruptTime + Window)
+| where isempty(SessionId) or isempty(SuccessSessionId) or SessionId == SuccessSessionId
 | extend EffectiveAppId = iff(isnotempty(SuccessAppId), SuccessAppId, AppId)
-| project SuccessTime, InterruptTime, UserPrincipalName,
+| extend AccountName = tostring(split(UserPrincipalName, "@")[0]),
+    AccountUPNSuffix = tostring(split(UserPrincipalName, "@")[1])
+| project TimeGenerated = SuccessTime, TenantKey, UserKey, InterruptTime, UserPrincipalName,
+    AccountName, AccountUPNSuffix,
     AppDisplayName, AppId, SuccessApp, SuccessAppId, EffectiveAppId,
     IPAddress, SuccessIP, UserAgent, SuccessUserAgent,
     CorrelationId, SessionId, SuccessSessionId

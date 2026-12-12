@@ -1,0 +1,25 @@
+{
+  "displayName": "LAB - Review device code flow in a pilot group",
+  "state": "enabledForReportingButNotEnforced",
+  "conditions": {
+    "users": {
+      "includeGroups": ["<reviewed-pilot-group-object-id>"],
+      "excludeUsers": [
+        "<reviewed-emergency-access-user-1-object-id>",
+        "<reviewed-emergency-access-user-2-object-id>"
+      ],
+      "excludeGroups": ["<reviewed-time-limited-exceptions-group-object-id>"]
+    },
+    "applications": {
+      "includeApplications": ["All"]
+    },
+    "clientAppTypes": ["all"],
+    "authenticationFlows": {
+      "transferMethods": "deviceCodeFlow"
+    }
+  },
+  "grantControls": {
+    "operator": "OR",
+    "builtInControls": ["block"]
+  }
+}

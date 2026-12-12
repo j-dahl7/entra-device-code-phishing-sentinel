@@ -3,41 +3,36 @@ let Window = 5m;
 let Freshness = 15m;
 // No client-ID-only suppression, including Azure CLI and Azure PowerShell.
 // Display names are attacker-controlled. A familiar client does not make this correlation safe.
+let DeviceCodeEvents =
+    union
+        (SigninLogs | extend EventIngested = coalesce(ingestion_time(), TimeGenerated)),
+        (AADNonInteractiveUserSignInLogs | extend EventIngested = coalesce(ingestion_time(), TimeGenerated))
+    | where TimeGenerated > ago(Lookback)
+    | where AuthenticationProtocol =~ "deviceCode"
+    | extend TenantKey = tolower(AADTenantId), UserKey = tolower(UserId), ClientKey = tolower(AppId)
+    | where isnotempty(TenantKey) and isnotempty(UserKey) and isnotempty(ClientKey) and isnotempty(CorrelationId)
+    | extend SessionId = tostring(column_ifexists("SessionId", "")), Result = iff(ResultType =~ "Success", "0", tostring(ResultType));
 let Interrupts =
-    SigninLogs
-    | where TimeGenerated > ago(Lookback)
-    | extend Result = tostring(ResultType)
-    | where Result == "50199" or ResultDescription has "50199"
-    | extend UserKey = tolower(tostring(column_ifexists("UserId", "")))
-    | extend UserKey = iff(isempty(UserKey), tolower(UserPrincipalName), UserKey)
-    | where isnotempty(UserKey) and isnotempty(CorrelationId)
-    | extend SessionId = tostring(column_ifexists("SessionId", ""))
-    | extend InterruptIngested = coalesce(ingestion_time(), TimeGenerated)
-    | project InterruptTime = TimeGenerated, InterruptIngested, UserKey, UserPrincipalName,
-        CorrelationId, SessionId, IPAddress, AppDisplayName, AppId, UserAgent;
+    DeviceCodeEvents
+    | where Result == "50199"
+    | project InterruptTime = TimeGenerated, InterruptIngested = EventIngested, UserKey, UserPrincipalName,
+        CorrelationId, TenantKey, ClientKey, SessionId, IPAddress, AppDisplayName, AppId, UserAgent;
 let Successes =
-    SigninLogs
-    | where TimeGenerated > ago(Lookback)
-    | extend Result = tostring(ResultType)
+    DeviceCodeEvents
     | where Result == "0"
-    | extend UserKey = tolower(tostring(column_ifexists("UserId", "")))
-    | extend UserKey = iff(isempty(UserKey), tolower(UserPrincipalName), UserKey)
-    | where isnotempty(UserKey) and isnotempty(CorrelationId)
-    | extend SessionId = tostring(column_ifexists("SessionId", ""))
-    | extend SuccessIngested = coalesce(ingestion_time(), TimeGenerated)
-    | project SuccessTime = TimeGenerated, SuccessIngested, UserKey, CorrelationId,
+    | project SuccessTime = TimeGenerated, SuccessIngested = EventIngested, UserKey, CorrelationId, TenantKey, ClientKey,
         SuccessSessionId = SessionId, SuccessIP = IPAddress,
         SuccessApp = AppDisplayName, SuccessAppId = AppId,
         SuccessUserAgent = UserAgent;
 Interrupts
-| join kind=inner Successes on UserKey, CorrelationId
+| join kind=inner Successes on UserKey, CorrelationId, TenantKey, ClientKey
 | where SuccessTime between (InterruptTime .. InterruptTime + Window)
-// Preserve correlation history; only a newly ingested side emits this run.
+| where isempty(SessionId) or isempty(SuccessSessionId) or SessionId == SuccessSessionId
 | where max_of(InterruptIngested, SuccessIngested) > ago(Freshness)
 | extend EffectiveAppId = iff(isnotempty(SuccessAppId), SuccessAppId, AppId)
 | extend AccountName = tostring(split(UserPrincipalName, "@")[0]),
     AccountUPNSuffix = tostring(split(UserPrincipalName, "@")[1])
-| project TimeGenerated = SuccessTime, InterruptTime, UserPrincipalName,
+| project TimeGenerated = SuccessTime, TenantKey, UserKey, InterruptTime, UserPrincipalName,
     AccountName, AccountUPNSuffix,
     AppDisplayName, AppId, SuccessApp, SuccessAppId, EffectiveAppId,
     IPAddress, SuccessIP, UserAgent, SuccessUserAgent,
