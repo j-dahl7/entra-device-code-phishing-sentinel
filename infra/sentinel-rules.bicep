@@ -34,7 +34,7 @@ resource ruleDeviceCode50199ToSuccess 'Microsoft.SecurityInsights/alertRules@202
   kind: 'Scheduled'
   properties: {
     displayName: 'LAB - Device Code - 50199 Followed by Success'
-    description: 'Detects Entra sign-in interrupt 50199 followed by a successful sign-in for the same user and correlation ID. Treat this as a correlation signal, not proof of device-code abuse. ${ruleDeviceCode50199ToSuccessOwner}'
+    description: 'Correlates protocol-confirmed device code interrupt 50199 and success for the same tenant, user ID, client ID and correlation ID. Investigate context before inferring abuse. ${ruleDeviceCode50199ToSuccessOwner}'
     severity: 'High'
     enabled: enableRules
     query: loadTextContent('../kql/sentinel/01-device-code-50199-to-success.kql')
