@@ -20,6 +20,9 @@ param(
   [Parameter(Mandatory = $false)]
   [string]$WorkspaceName = $env:SENTINEL_WORKSPACE_NAME,
 
+  [string]$TenantId = $env:AZURE_TENANT_ID,
+  [string]$SubscriptionId = $env:AZURE_SUBSCRIPTION_ID,
+
   [Parameter(Mandatory = $false)]
   [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$')]
   [string]$RunId,
@@ -80,7 +83,7 @@ function Invoke-LogAnalyticsTable {
 
   # Keep line breaks intact: the tracked KQL contains // comments, which would
   # comment out the rest of a query if mechanically flattened to one line.
-  $text = Invoke-AzCli -Arguments @(
+  $arguments = @(
     'monitor', 'log-analytics', 'query',
     '--workspace', $WorkspaceId,
     '--analytics-query', $Query,
@@ -88,6 +91,8 @@ function Invoke-LogAnalyticsTable {
     '--only-show-errors',
     '-o', 'table'
   )
+  if ($SubscriptionId) { $arguments += @('--subscription', $SubscriptionId) }
+  $text = Invoke-AzCli -Arguments $arguments
   if (-not [string]::IsNullOrWhiteSpace($text)) {
     Write-Host $text
   }
@@ -144,13 +149,26 @@ if (($ResourceGroup -and -not $WorkspaceName) -or ($WorkspaceName -and -not $Res
   throw 'ResourceGroup and WorkspaceName must be supplied together for exact incident lookup.'
 }
 
+if ($ResourceGroup -and $WorkspaceName) {
+  $SubscriptionId = Assert-GuidValue 'SubscriptionId' $SubscriptionId
+  $TenantId = Assert-GuidValue 'TenantId' $TenantId
+  if ($ResourceGroup -notmatch '^[A-Za-z0-9_()-][A-Za-z0-9_.()-]{0,89}$' -or $WorkspaceName -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{2,62}$') { throw 'Invalid workspace path.' }
+  $context = Invoke-AzCliJson -Arguments @('account','show','--subscription',$SubscriptionId,'--only-show-errors','-o','json')
+  $workspaceArmId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroup/providers/Microsoft.OperationalInsights/workspaces/$WorkspaceName"
+  $workspace = Invoke-AzCliJson -Arguments @('monitor','log-analytics','workspace','show','--subscription',$SubscriptionId,'--resource-group',$ResourceGroup,'--workspace-name',$WorkspaceName,'-o','json')
+  if ($context.tenantId -ne $TenantId -or $context.id -ne $SubscriptionId -or $workspace.id -ne $workspaceArmId -or
+      $workspace.customerId -ne $WorkspaceId -or ($workspace.tenantId -and $workspace.tenantId -ne $TenantId)) {
+    throw 'Workspace, subscription or tenant mismatch. No telemetry or incidents were read.'
+  }
+}
+
 $escapedClientId = Escape-KqlString -Value $ClientId
 $escapedUserPrincipalName = Escape-KqlString -Value $UserPrincipalName
 $identityPredicate = "(AppId == $escapedClientId and UserPrincipalName =~ $escapedUserPrincipalName)"
 $scopePredicate = $identityPredicate
 if ($RunId) {
   $escapedRunId = Escape-KqlString -Value ('NineLivesLab/1.0 (run:{0})' -f $RunId)
-  $scopePredicate = "(UserAgent contains_cs $escapedRunId or $identityPredicate)"
+  $scopePredicate = "($identityPredicate and UserAgent contains_cs $escapedRunId)"
 }
 
 Write-Host ''
@@ -158,7 +176,7 @@ Write-Host '=== Query scope ===' -ForegroundColor Cyan
 Write-Host ('Workspace ID: {0}' -f $WorkspaceId)
 Write-Host ('Lab identity: AppId="{0}", UserPrincipalName="{1}"' -f $ClientId, $UserPrincipalName)
 if ($RunId) {
-  Write-Host ('RunId user-agent fallback: {0}' -f $RunId)
+  Write-Host ('Required run marker within the exact identity pair: {0}' -f $RunId)
 }
 
 $signinQuery = @(
@@ -180,25 +198,27 @@ Write-Host ''
 Write-Host '=== SigninLogs telemetry ===' -ForegroundColor Cyan
 Invoke-LogAnalyticsTable -Query $signinQuery
 
+if ($RunId) {
+  Write-Host '=== Unverified marker-only diagnostics, excluded from previews ===' -ForegroundColor Yellow
+  $diagnostic = "SigninLogs | where TimeGenerated > ago($($LookbackHours)h) | where UserAgent contains_cs $escapedRunId and not($identityPredicate) | summarize UnverifiedRows=count()"
+  Invoke-LogAnalyticsTable -Query $diagnostic
+}
+Write-Host 'Both previews retain a 15-minute ingestion freshness gate, regardless of lookback.'
+
 $rule1Path = Join-Path $labRoot 'kql/sentinel/01-device-code-50199-to-success.kql'
 $rule1Query = Get-ScopedRuleQuery -Path $rule1Path -ScopePredicate $scopePredicate
 Write-Host ''
-Write-Host '=== Exact Rule 1 logic, scoped to this lab run ===' -ForegroundColor Cyan
+Write-Host '=== Exact Rule 1 logic, scoped to the specified identity and optional marker ===' -ForegroundColor Cyan
 Invoke-LogAnalyticsTable -Query $rule1Query
 
 $rule2Path = Join-Path $labRoot 'kql/sentinel/02-unapproved-device-code-client.kql'
 $rule2Query = Get-ScopedRuleQuery -Path $rule2Path -ScopePredicate $scopePredicate
 Write-Host ''
-Write-Host '=== Exact Rule 2 logic, scoped to this lab run ===' -ForegroundColor Cyan
+Write-Host '=== Exact Rule 2 logic, scoped to the specified identity and optional marker ===' -ForegroundColor Cyan
 Invoke-LogAnalyticsTable -Query $rule2Query
 
 if ($ResourceGroup -and $WorkspaceName) {
-  $context = Invoke-AzCliJson -Arguments @('account', 'show', '--only-show-errors', '-o', 'json')
-  $subscriptionId = Assert-GuidValue -Name 'active subscription ID' -Value ([string]$context.id)
-  $encodedSubscription = [System.Uri]::EscapeDataString($subscriptionId)
-  $encodedResourceGroup = [System.Uri]::EscapeDataString($ResourceGroup)
-  $encodedWorkspace = [System.Uri]::EscapeDataString($WorkspaceName)
-  $incidentsUrl = 'https://management.azure.com/subscriptions/{0}/resourceGroups/{1}/providers/Microsoft.OperationalInsights/workspaces/{2}/providers/Microsoft.SecurityInsights/incidents?api-version=2024-09-01' -f $encodedSubscription, $encodedResourceGroup, $encodedWorkspace
+  $incidentsUrl = "https://management.azure.com$workspaceArmId/providers/Microsoft.SecurityInsights/incidents?api-version=2024-09-01"
   $incidentCutoff = (Get-Date).ToUniversalTime().AddHours(-1 * $LookbackHours)
   $filter = [uri]::EscapeDataString(('properties/createdTimeUtc ge {0}' -f $incidentCutoff.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)))
   $incidentsUrl += '&$filter=' + $filter + '&$orderby=properties%2FcreatedTimeUtc%20desc&$top=100'
@@ -210,7 +230,7 @@ if ($ResourceGroup -and $WorkspaceName) {
       $related = @($relatedIds | Where-Object {
         $candidate = [string]$_
         @($ruleIds | Where-Object {
-          $candidate.EndsWith(('/alertRules/{0}' -f $_), [System.StringComparison]::OrdinalIgnoreCase)
+          $candidate -eq "$workspaceArmId/providers/Microsoft.SecurityInsights/alertRules/$_"
         }).Count -gt 0
       }).Count -gt 0
       $created -ge $incidentCutoff -and $related

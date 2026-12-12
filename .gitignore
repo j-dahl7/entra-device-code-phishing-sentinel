@@ -17,3 +17,4 @@ __pycache__/
 # Azure / local test output
 *.json.tmp
 *.bak
+.device-code-app-*.json

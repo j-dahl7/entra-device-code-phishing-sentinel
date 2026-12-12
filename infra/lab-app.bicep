@@ -105,3 +105,5 @@ output delegatedPermissionGrantScope string = labUserConsent.scope
 output displayName string = app.displayName
 output uniqueName string = app.uniqueName
 output ownerTag string = ownerTag
+output expectedLabUserObjectId string = labUserObjectId
+output deploymentTenantId string = tenant().tenantId
