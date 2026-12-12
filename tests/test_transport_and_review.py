@@ -129,6 +129,32 @@ class ReviewRuntimeTests(unittest.TestCase):
           }
         ''')
 
+    def test_wrong_client_tenant_or_dedicated_user_stops_before_authorization(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.invoke(r'''
+                $ErrorActionPreference='Stop'
+                $tenant='22222222-2222-4222-8222-222222222222'
+                $client='33333333-3333-4333-8333-333333333333'
+                $other='99999999-9999-4999-8999-999999999999'
+                $global:attempted=$false
+                function global:Invoke-RestMethod { $global:attempted=$true; throw 'network disabled' }
+                function global:az {
+                    $global:LASTEXITCODE=0
+                    if ($args[0] -eq 'account') { return '{"tenantId":"22222222-2222-4222-8222-222222222222"}' }
+                    return '{"id":"88888888-8888-4888-8888-888888888888","userPrincipalName":"fixture@example.invalid"}'
+                }
+                foreach ($field in 'clientId','deploymentTenantId','expectedLabUserObjectId') {
+                    $proof=@{ownerTag=@{value='NineLives.Owner:EntraDeviceCodePhishingSentinel:v1'};deploymentTenantId=@{value=$tenant};clientId=@{value=$client};expectedLabUserObjectId=@{value=$other}}
+                    $proof[$field].value=$other
+                    $proof | ConvertTo-Json | Set-Content $env:DEVICE_CODE_LAB_RECEIPT
+                    $env:DEVICE_CODE_LAB_RECEIPT_HASH=(Get-FileHash $env:DEVICE_CODE_LAB_RECEIPT).Hash
+                    $failed=$false
+                    try { & (Join-Path $env:LAB_ROOT 'scripts/run-device-code-telemetry-test.ps1') -TenantId $tenant -ClientId $client -WhatIf }
+                    catch { $failed=$_.Exception.Message -match 'deployment receipt' }
+                    if (-not $failed -or $global:attempted) { throw "Guard failed for $field" }
+                }
+            ''', DEVICE_CODE_LAB_RECEIPT=str(Path(folder) / 'receipt.json'))
+
     def test_checker_literal_is_verbatim_and_complete_marker_has_time_bound(self):
         self.invoke(r'''
           $ErrorActionPreference='Stop';$global:queries=@()
@@ -140,6 +166,10 @@ class ReviewRuntimeTests(unittest.TestCase):
             'No rows'
           }
           & (Join-Path $env:LAB_ROOT 'scripts/check-device-code-telemetry.ps1') -WorkspaceId '11111111-1111-4111-8111-111111111111' -ClientId '22222222-2222-4222-8222-222222222222' -UserPrincipalName "o'brien\lab@example.com" -RunId 'a'
+          if ($global:queries.Count -ne 4 -or $global:queries[1] -notmatch 'UnverifiedRows') { throw 'No separate diagnostic' }
+          foreach ($index in @(0,2,3)) {
+            if ($global:queries[$index] -notmatch 'and UserAgent contains_cs') { throw 'A different user or earlier run could match' }
+          }
           foreach($query in $global:queries) {
             if (-not $query.Contains("@'o''brien\lab@example.com'") -or -not $query.Contains("@'NineLivesLab/1.0 (run:a)'")) { throw 'Literal or full marker boundary lost' }
           }

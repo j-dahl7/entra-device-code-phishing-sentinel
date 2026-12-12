@@ -290,10 +290,14 @@ $env:DEVICE_CODE_LAB_APP_OBJECT_ID = $outputs.applicationObjectId.value
 $env:DEVICE_CODE_LAB_SP_OBJECT_ID = $outputs.servicePrincipalId.value
 $env:DEVICE_CODE_LAB_UNIQUE_NAME = $outputs.uniqueName.value
 $env:DEVICE_CODE_LAB_GRANT_ID = $outputs.delegatedPermissionGrantId.value
-$env:AZURE_TENANT_ID = "<tenant-guid>"
+$env:AZURE_TENANT_ID = $outputs.deploymentTenantId.value
+$env:DEVICE_CODE_LAB_USER_OBJECT_ID = $outputs.expectedLabUserObjectId.value
+$env:DEVICE_CODE_LAB_RECEIPT = Join-Path $PWD ".device-code-app-$($outputs.clientId.value).json"
+$outputs | ConvertTo-Json -Depth 10 | Out-File -FilePath $env:DEVICE_CODE_LAB_RECEIPT -NoClobber -Encoding utf8NoBOM
+$env:DEVICE_CODE_LAB_RECEIPT_HASH = (Get-FileHash -LiteralPath $env:DEVICE_CODE_LAB_RECEIPT -Algorithm SHA256).Hash
 ```
 
-Retain the deployment name and those six values until cleanup is verified.
+Prefer synthetic replay. For optional live validation, retain the private deployment outputs and a separate trusted copy of their digest through cleanup. The verifier checks tenant, client, dedicated signed-in user and owner before authorization. A hash only detects edits if the reference digest is protected separately. Retain the deployment name and all identifiers.
 They are identifiers, not credentials, but they are required to prevent
 name-based selection. The template stamps both Graph objects with the fixed
 owner tag and the deployment-specific `uniqueName` tag. The consent grant
@@ -363,7 +367,7 @@ The checker refuses a tenant-wide fallback. It requires the client ID and user
 UPN, preserves KQL line breaks so `//` comments cannot break the query, derives
 both previews from the tracked Sentinel KQL, and optionally lists incidents
 whose `relatedAnalyticRuleIds` contain the exact two deterministic rule IDs.
-Provide both resource group and workspace name to enable incident lookup.
+Provide the expected subscription and tenant IDs, resource group and workspace name to enable incident lookup. This verifies the workspace customer ID against the full resource ID in the tenant. Rule-linked incidents can include other identities. Both previews keep their 15-minute freshness gate. An optional run marker further restricts the app/user pair. Marker-only mismatches appear as a separate unverified count.
 
 Empty results are not command success failures. Ingestion and scheduled-rule
 execution can lag, and disabled rules never create incidents.
@@ -384,8 +388,7 @@ must name the verified service principal as its client, be `Principal`
 consent, target Microsoft Graph, and carry exactly `openid profile`. The helper
 also reads that service principal's own delegated-grant list and stops if
 anything other than the recorded grant is attached. The list never supplies a
-deletion target. The dry run prints the grant's consented user object ID;
-confirm that it is the `labUserObjectId` you deployed before you execute.
+deletion target. Cleanup also compares the grant principal and sole default assignment to the dedicated user ID from deployment, checks service-principal credentials, and refuses unexpected role assignments. This identifier is for comparison only. No user is selected for deletion.
 
 Preview:
 
@@ -516,7 +519,7 @@ remain unchanged for lifecycle ownership compatibility.
 
 Both disabled-by-default Sentinel rules now run every 15 minutes without rule-wide suppression. Rule 1 retains its 30-minute correlation history and Rule 2 retains one hour; a 15-minute ingestion-freshness gate emits newly arrived evidence (falling back to event time when ingestion time is unavailable). The gate accepts a newly ingested side of a correlated pair, including an older interrupt arriving after its success, while still requiring the original event-time relationship. Events older than the source lookback remain outside the query. This is not an exactly-once guarantee; scheduler delays, reingestion and incident grouping require tenant validation. Per-result alerts and entity-based incident grouping replace global pauses; Rule 2 now returns app/user/IP groups and maps account and IP entities.
 
-The checker preserves the full scoped query and explicitly supplies its timespan. UPN values use KQL verbatim literals; the optional run fallback matches the complete `NineLivesLab/1.0 (run:<RunId>)` marker, including the closing delimiter. A raw short substring can no longer select unrelated user agents. It requests only recent incidents via the documented server filter/order, retains local UTC/rule-ID checks, and fails on changing continuation destinations, malformed collections, cycles or page/record limits instead of accepting incomplete output.
+The checker preserves the full scoped query and an explicit timespan. UPN values use KQL verbatim literals. It requests recent incidents using the server filter and order, checks exact full rule resource IDs and UTC time locally and refuses incomplete pagination.
 
 Creating the optional app now needs `AppRoleAssignment.ReadWrite.All` and application read/write privileges plus an appropriate deploying directory role; see [Graph Bicep app-role assignment permissions](https://learn.microsoft.com/en-us/graph/templates/bicep/reference/approleassignedto?view=graph-bicep-1.0). The supplied user must already exist. No workload permission, user account, password or redirect URI is created. Assignment-required limits ordinary sign-ins to assigned users; it is not a defense against administrators changing the app, preexisting tokens or consent to other resources. Validate the desired sign-in experience in a disposable tenant before use.
 

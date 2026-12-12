@@ -59,13 +59,21 @@ class CheckerQueryTests(unittest.TestCase):
                     $global:queries += [string]$args[$index+1]
                     return 'No rows'
                 }
-                if ($request -match '^account show') { return '{"id":"66666666-6666-4666-8666-666666666666"}' }
+                if ($request -match '^account show') { return '{"id":"66666666-6666-4666-8666-666666666666","tenantId":"22222222-2222-4222-8222-222222222222"}' }
+                if ($request -match '^monitor log-analytics workspace show') {
+                    return '{"id":"/subscriptions/66666666-6666-4666-8666-666666666666/resourceGroups/lab-rg/providers/Microsoft.OperationalInsights/workspaces/lab-law","customerId":"11111111-1111-4111-8111-111111111111"}'
+                }
                 if ($request -match '^rest --method GET' -and $request -match '/incidents\?') {
                     $global:incidentReads++
                     return '{"value":[]}'
                 }
                 throw 'Unexpected mock command; no real Azure call allowed'
             }
+            $env:AZURE_TENANT_ID='22222222-2222-4222-8222-222222222222'
+            $env:AZURE_SUBSCRIPTION_ID='66666666-6666-4666-8666-666666666666'
+            $blocked=$false
+            try { & $env:CHECKER_PATH -WorkspaceId '99999999-9999-4999-8999-999999999999' -ClientId '33333333-3333-4333-8333-333333333333' -UserPrincipalName 'lab@example.com' -ResourceGroup 'lab-rg' -WorkspaceName 'lab-law' } catch { $blocked=$_.Exception.Message -match 'mismatch' }
+            if (-not $blocked -or $global:queries.Count -or $global:incidentReads) { throw 'Mismatched workspace was queried' }
             & $env:CHECKER_PATH -WorkspaceId '11111111-1111-4111-8111-111111111111' -ClientId '33333333-3333-4333-8333-333333333333' -UserPrincipalName 'lab@example.com' -ResourceGroup 'lab-rg' -WorkspaceName 'lab-law'
             if ($global:queries.Count -ne 3 -or $global:incidentReads -ne 1) { throw 'Checker did not complete all read phases' }
             foreach($query in $global:queries) {
