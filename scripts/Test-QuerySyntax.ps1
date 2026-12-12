@@ -2,11 +2,13 @@
 param([Parameter(Mandatory)][string]$KustoAssembly)
 $ErrorActionPreference = 'Stop'
 Add-Type -Path $KustoAssembly
-$schema = '(TimeGenerated:datetime,UserPrincipalName:string,UserId:string,IPAddress:string,AppDisplayName:string,AppId:string,UserAgent:string,CorrelationId:string,SessionId:string,ResultType:string,ResultDescription:string,AuthenticationProtocol:string,RiskLevelDuringSignIn:string,RiskLevelAggregated:string,RiskState:string)'
+$schema = '(TimeGenerated:datetime,AADTenantId:string,UserPrincipalName:string,UserId:string,IPAddress:string,AppDisplayName:string,AppId:string,UserAgent:string,CorrelationId:string,SessionId:string,ResultType:string,ResultDescription:string,AuthenticationProtocol:string,RiskLevelDuringSignIn:string,RiskLevelAggregated:string,RiskState:string)'
 $table = [Kusto.Language.Symbols.TableSymbol]::new('SigninLogs', $schema, 'Synthetic documented SigninLogs schema')
-$signins = [Kusto.Language.Symbols.TableSymbol]::new('EntraIdSignInEvents', '(Timestamp:datetime,ErrorCode:long,AccountObjectId:string,AccountUpn:string,SessionId:string,IPAddress:string,Application:string,ApplicationId:string)', 'Documented XDR sign-in columns')
-$events = [Kusto.Language.Symbols.TableSymbol]::new('CloudAppEvents', '(Timestamp:datetime,AccountDisplayName:string,ActionType:string,RawEventData:dynamic,IPAddress:string,ObjectName:string,ObjectId:string)', 'Documented XDR cloud-event columns')
-$database = [Kusto.Language.Symbols.DatabaseSymbol]::new('OfflineValidation', [Kusto.Language.Symbols.Symbol[]]@($table, $signins, $events))
+$noninteractive = [Kusto.Language.Symbols.TableSymbol]::new('AADNonInteractiveUserSignInLogs', $schema, 'Synthetic non-interactive sign-ins')
+$clicks = [Kusto.Language.Symbols.TableSymbol]::new('UrlClickEvents', '(Timestamp:datetime,Url:string,ActionType:string,AccountUpn:string,UrlChain:string,NetworkMessageId:string,IsClickedThrough:bool)', 'Documented URL click columns')
+$signins = [Kusto.Language.Symbols.TableSymbol]::new('EntraIdSignInEvents', '(Timestamp:datetime,TenantId:string,CorrelationId:string,ErrorCode:int,RiskLevelAggregated:int,AccountObjectId:string,AccountUpn:string,SessionId:string,IPAddress:string,Application:string,ApplicationId:string)', 'Documented XDR sign-in columns')
+$events = [Kusto.Language.Symbols.TableSymbol]::new('CloudAppEvents', '(Timestamp:datetime,AccountObjectId:string,Application:string,ApplicationId:int,UserAgent:string,AccountDisplayName:string,ActionType:string,RawEventData:dynamic,IPAddress:string,ObjectName:string,ObjectId:string)', 'Documented XDR cloud-event columns')
+$database = [Kusto.Language.Symbols.DatabaseSymbol]::new('OfflineValidation', [Kusto.Language.Symbols.Symbol[]]@($table, $noninteractive, $clicks, $signins, $events))
 $state = [Kusto.Language.GlobalState]::Default.WithDatabase($database)
 foreach ($name in @('01-device-code-50199-to-success.kql', '02-unapproved-device-code-client.kql')) {
   $file = Get-Item (Join-Path $PSScriptRoot "../kql/sentinel/$name")
@@ -24,11 +26,18 @@ foreach ($name in @('01-device-code-50199-to-success.kql', '02-unapproved-device
 # Validate the checker's verbatim-literal boundary independently of SQL syntax.
 $literal = [Kusto.Language.KustoCode]::ParseAndAnalyze("print upn = @'o''brien\demo@example.com'", $state, [Kusto.Language.Utils.CancellationToken]::new())
 if (@($literal.GetDiagnostics()).Count) { throw 'Checker literal failed semantic analysis.' }
-$hunt = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../kql/defender-xdr/03-device-registration-after-device-code.kql') -Raw
-$huntCode = [Kusto.Language.KustoCode]::ParseAndAnalyze($hunt, $state, [Kusto.Language.Utils.CancellationToken]::new())
-if (@($huntCode.GetDiagnostics()).Count) {
-  $huntCode.GetDiagnostics() | Select-Object Code, Severity, Message | Format-Table
-  throw 'The device-registration hunt failed offline semantic analysis.'
+$files = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../kql/defender-xdr') -Filter '*.kql')
+if ($files.Count -ne 3) { throw 'Expected all three Defender hunts.' }
+$files += Get-Item (Join-Path $PSScriptRoot '../kql/sample-data/device-code-phishing-replay.kql')
+foreach ($file in $files) {
+  $query = Get-Content -LiteralPath $file.FullName -Raw
+  $code = [Kusto.Language.KustoCode]::ParseAndAnalyze($query, $state, [Kusto.Language.Utils.CancellationToken]::new())
+  if (@($code.GetDiagnostics()).Count) {
+    $code.GetDiagnostics() | Select-Object Code, Severity, Message | Format-Table
+    throw "Offline binding failed for $($file.Name)."
+  }
+  if ($file.Name -like '03-*' -and 'UserAccountObjectId' -notin $code.ResultType.Columns.Name) {
+    throw 'The registration hunt omitted its immutable user identity.'
+  }
 }
-if ('UserAccountObjectId' -notin $huntCode.ResultType.Columns.Name) { throw 'The hunt omitted its immutable user identity.' }
-Write-Host 'PASS: two deployed queries, device-registration hunt and checker literal parse/bind offline; no tenant query was run.'
+Write-Host 'PASS: two deployed rules, three hunts, the synthetic replay and checker literal bind offline.'

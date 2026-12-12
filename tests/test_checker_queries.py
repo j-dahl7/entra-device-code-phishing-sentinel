@@ -37,6 +37,12 @@ class CheckerQueryTests(unittest.TestCase):
                     if (-not $query.StartsWith('let ScopedSigninLogs = SigninLogs')) { throw "Missing scoped source: $name" }
                     if (-not $query.Contains("| where $scope;")) { throw "Missing immutable scope: $name" }
                     if (-not $query.Contains('ScopedSigninLogs')) { throw "Unscoped rule: $name" }
+                    if ($name -like '01-*' -and
+                        ([regex]::Matches($query,[regex]::Escape("| where $scope;")).Count -ne 2 -or
+                         [regex]::Matches($query,'\bAADNonInteractiveUserSignInLogs\b').Count -ne 1 -or
+                         $query -notmatch 'ScopedNonInteractive \| extend')) {
+                        throw 'Rule 1 must scope both inputs before correlation'
+                    }
                 }
                 foreach($source in @('SigninLogs', 'let Lookback = 0m;', 'let Lookback = -1h;', 'let Lookback = 1d;', "let Lookback = 30m;`nlet Lookback = 1h;")) {
                     $path=Join-Path $env:QUERY_TEST_DIR 'invalid.kql'
