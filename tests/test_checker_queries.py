@@ -33,6 +33,7 @@ class CheckerQueryTests(unittest.TestCase):
                 foreach($name in @('01-device-code-50199-to-success.kql','02-unapproved-device-code-client.kql')) {
                     $query=Get-ScopedRuleQuery -Path (Join-Path $env:LAB_ROOT "kql/sentinel/$name") -ScopePredicate $scope
                     if ([regex]::Matches($query,'(?m)^let Lookback = 2h;\r?$').Count -ne 1) { throw "Bad replacement: $name" }
+                    if ([regex]::Matches($query,'(?m)^let Freshness = 2h;\r?$').Count -ne 1) { throw "Freshness mismatch: $name" }
                     if (-not $query.StartsWith('let ScopedSigninLogs = SigninLogs')) { throw "Missing scoped source: $name" }
                     if (-not $query.Contains("| where $scope;")) { throw "Missing immutable scope: $name" }
                     if (-not $query.Contains('ScopedSigninLogs')) { throw "Unscoped rule: $name" }
@@ -43,6 +44,12 @@ class CheckerQueryTests(unittest.TestCase):
                     $failure=''
                     try { Get-ScopedRuleQuery -Path $path -ScopePredicate $scope | Out-Null } catch { $failure=$_.Exception.Message }
                     if ($failure -notmatch 'Expected exactly one supported Lookback') { throw 'Invalid declaration was not rejected' }
+                }
+                foreach ($freshness in @('', 'let Freshness = 0m;', 'let Freshness = 1d;', "let Freshness = 15m;`nlet Freshness = 30m;", "let Freshness = 15m;`n let Freshness = 0m;")) {
+                    [IO.File]::WriteAllText($path,"let Lookback = 30m;`n$freshness")
+                    $failure=''
+                    try { Get-ScopedRuleQuery -Path $path -ScopePredicate $scope | Out-Null } catch { $failure=$_.Exception.Message }
+                    if ($failure -notmatch 'Expected exactly one supported Freshness') { throw 'Invalid freshness accepted' }
                 }
                 'OK'
             ''', QUERY_TEST_DIR=directory)
@@ -81,8 +88,8 @@ class CheckerQueryTests(unittest.TestCase):
             }
             'OK'
         ''')
-        self.assertIn('Exact Rule 1 logic', output)
-        self.assertIn('Exact Rule 2 logic', output)
+        self.assertIn('Historical Rule 1 preview', output)
+        self.assertIn('Historical Rule 2 preview', output)
         self.assertIn('Incidents linked to the exact deterministic rule IDs', output)
 
 
