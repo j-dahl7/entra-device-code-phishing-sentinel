@@ -32,6 +32,39 @@ class ReviewRuntimeTests(unittest.TestCase):
         ''')
         self.assertIn('OK', output)
 
+    def test_object_reads_reject_successful_null_and_array_responses(self):
+        self.invoke(r"""
+          $ErrorActionPreference='Stop'
+          . (Join-Path $env:LAB_ROOT 'scripts/AzureCli.ps1')
+          function global:az { $global:LASTEXITCODE=0; return $global:reply }
+          foreach ($reply in 'null','[]','[{"id":"one"}]','false','"none"') {
+            foreach ($resume in $true,$false) {
+              $failed=$false
+              try { Invoke-AzCliJson -Arguments @('rest') -RequireObject -NotFoundIsNull:$resume | Out-Null }
+              catch { $failed=$_.Exception.Message -match 'Expected one object' }
+              if (-not $failed) { throw 'A malformed successful response passed an object lookup.' }
+            }
+          }
+        """)
+
+    def test_rule_readback_rejects_string_and_null_enablement(self):
+        self.invoke(r"""
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:LAB_ROOT 'scripts/manage-sentinel-rules.ps1'),[ref]$tokens,[ref]$errors)
+          $definition=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-RuleInventory'},$true)
+          Invoke-Expression $definition.Extent.Text
+          function Get-OwnershipSuffix { 'owned' }
+          $ruleDefinitions=@(@{Id='one';Key='one';DisplayName='lab'})
+          foreach ($state in 'false','true',$null,$false,$true) {
+            $rule=@{name='one';kind='Scheduled';properties=[pscustomobject]@{displayName='lab';description='owned';enabled=$state}}
+            $failed=$false
+            try { Assert-RuleInventory -Rules @($rule) -DeploymentId 'run' -ManifestVerified $true -ExpectedEnabled ([bool]$state) }
+            catch { if ($_.Exception.Message -notmatch 'Boolean enabled') { throw }; $failed=$true }
+            if ($failed -ne ($state -isnot [bool])) { throw 'Rule enabled shape check failed' }
+          }
+        """)
+
     def test_structured_absence_never_swallows_denial_or_arbitrary_404(self):
         self.invoke(r'''
           $ErrorActionPreference='Stop'

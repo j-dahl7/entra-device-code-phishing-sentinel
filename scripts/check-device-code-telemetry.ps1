@@ -111,15 +111,16 @@ function Get-ScopedRuleQuery {
     throw ('Tracked Sentinel KQL file not found: {0}' -f $Path)
   }
   $source = Get-Content -LiteralPath $Path -Raw
-  # Match one trusted, positive minute/hour declaration, including Rule 1's
-  # tracked 30m window. Use the same matcher to validate and replace it.
-  $lookbackPattern = '(?m)^let Lookback = [1-9][0-9]*[mh];\r?$'
-  $lookbackMatches = [regex]::Matches($source, $lookbackPattern)
-  if ($lookbackMatches.Count -ne 1) {
-    throw ('Expected exactly one supported Lookback declaration in {0}; found {1}.' -f $Path, $lookbackMatches.Count)
+  # Expand both time gates only in memory. Historical previews must not
+  # silently inherit the deployed rules' 15-minute ingestion window.
+  foreach ($name in 'Lookback', 'Freshness') {
+    $pattern = '(?m)^let ' + $name + ' = [1-9][0-9]*[mh];\r?$'
+    $declarations = [regex]::Matches($source, ('(?m)^[ \t]*let[ \t]+' + $name + '\b'))
+    if ($declarations.Count -ne 1 -or [regex]::Matches($source, $pattern).Count -ne 1) {
+      throw ('Expected exactly one supported {0} declaration in {1}.' -f $name, $Path)
+    }
+    $source = [regex]::Replace($source, $pattern, ('let {0} = {1}h;' -f $name, $LookbackHours))
   }
-
-  $source = [regex]::Replace($source, $lookbackPattern, ('let Lookback = {0}h;' -f $LookbackHours))
   $source = [regex]::Replace($source, '\bSigninLogs\b', 'ScopedSigninLogs')
   $prefix = @(
     'let ScopedSigninLogs = SigninLogs',
@@ -203,18 +204,18 @@ if ($RunId) {
   $diagnostic = "SigninLogs | where TimeGenerated > ago($($LookbackHours)h) | where UserAgent contains_cs $escapedRunId and not($identityPredicate) | summarize UnverifiedRows=count()"
   Invoke-LogAnalyticsTable -Query $diagnostic
 }
-Write-Host 'Both previews retain a 15-minute ingestion freshness gate, regardless of lookback.'
+Write-Host ('Both historical previews use {0}h for event time and ingestion freshness. Scheduled rules are unchanged.' -f $LookbackHours)
 
 $rule1Path = Join-Path $labRoot 'kql/sentinel/01-device-code-50199-to-success.kql'
 $rule1Query = Get-ScopedRuleQuery -Path $rule1Path -ScopePredicate $scopePredicate
 Write-Host ''
-Write-Host '=== Exact Rule 1 logic, scoped to the specified identity and optional marker ===' -ForegroundColor Cyan
+Write-Host '=== Historical Rule 1 preview, scoped to the specified identity and optional marker ===' -ForegroundColor Cyan
 Invoke-LogAnalyticsTable -Query $rule1Query
 
 $rule2Path = Join-Path $labRoot 'kql/sentinel/02-unapproved-device-code-client.kql'
 $rule2Query = Get-ScopedRuleQuery -Path $rule2Path -ScopePredicate $scopePredicate
 Write-Host ''
-Write-Host '=== Exact Rule 2 logic, scoped to the specified identity and optional marker ===' -ForegroundColor Cyan
+Write-Host '=== Historical Rule 2 preview, scoped to the specified identity and optional marker ===' -ForegroundColor Cyan
 Invoke-LogAnalyticsTable -Query $rule2Query
 
 if ($ResourceGroup -and $WorkspaceName) {

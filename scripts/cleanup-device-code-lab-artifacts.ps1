@@ -150,7 +150,7 @@ function Get-GraphObjectById {
   )
 
   $url = New-GraphUrl -Collection $Collection -ObjectId $ObjectId -Select $Select
-  return Invoke-AzCliJson -Arguments @('rest', '--method', 'GET', '--url', $url, '--only-show-errors', '-o', 'json') -NotFoundIsNull:$ResumePartial
+  return Invoke-AzCliJson -Arguments @('rest', '--method', 'GET', '--url', $url, '--only-show-errors', '-o', 'json') -NotFoundIsNull:$ResumePartial -RequireObject
 }
 
 function Assert-ExactId {
