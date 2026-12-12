@@ -51,7 +51,7 @@ The lifecycle intentionally fails closed:
 - Rules deploy disabled unless `-EnableRules` is explicitly supplied.
 - Entra cleanup requires tenant ID, client ID, application object ID, service
   principal object ID, and the deployment-specific Graph `uniqueName`, plus the
-  delegated permission grant ID that the deployment returns.
+  delegated permission grant ID and dedicated user object ID that the deployment returns.
 - Entra cleanup validates every object and ownership tag before the first
   delete. Display names are informational only.
 - The delegated grant carries no tags. Cleanup accepts it only by its exact ID
@@ -310,32 +310,48 @@ $deploymentName = "nlzt-device-code-app-$($appDeploymentId.ToString('N').Substri
 
 ### 2. Deploy and capture every immutable output
 
-This is a live tenant write:
+This operation writes to the tenant. Confirm the subscription and tenant IDs
+against independent lab records. The optional app uses the active Azure CLI
+identity, which must have the deployment and Graph permissions listed above.
+Stop on a mismatch or a failed lookup.
 
 ```powershell
-$deployment = az deployment sub create `
-  --name $deploymentName `
-  --location eastus `
-  --template-file ./infra/lab-app.bicep `
-  --parameters uniqueName=$labUniqueName labUserObjectId="<dedicated-existing-lab-user-object-guid>" `
-  --only-show-errors `
-  -o json | ConvertFrom-Json
+& {
+  $expectedTenantId = "<verified-lab-tenant-guid>"
+  if (-not $env:AZURE_SUBSCRIPTION_ID) { throw "Set the reviewed subscription ID first." }
+  $target = az account show --subscription $env:AZURE_SUBSCRIPTION_ID --only-show-errors -o json | ConvertFrom-Json -ErrorAction Stop
+  if ($LASTEXITCODE -ne 0 -or $target.id -ne $env:AZURE_SUBSCRIPTION_ID -or $target.tenantId -ne $expectedTenantId) {
+    throw "Unverified subscription or tenant. No deployment attempted."
+  }
 
-if ($LASTEXITCODE -ne 0) {
-  throw "The Graph Bicep deployment failed."
+  $deployment = az deployment sub create `
+    --subscription $env:AZURE_SUBSCRIPTION_ID `
+    --name $deploymentName `
+    --location eastus `
+    --template-file ./infra/lab-app.bicep `
+    --parameters uniqueName=$labUniqueName labUserObjectId="<dedicated-existing-lab-user-object-guid>" `
+    --only-show-errors `
+    -o json | ConvertFrom-Json -ErrorAction Stop
+
+  if ($LASTEXITCODE -ne 0) {
+    throw "The Graph Bicep deployment failed."
+  }
+
+  $outputs = $deployment.properties.outputs
+  if ($outputs.deploymentTenantId.value -ne $expectedTenantId -or -not $outputs.clientId.value) {
+    throw "Review the deployment outputs before continuing."
+  }
+  $env:DEVICE_CODE_LAB_CLIENT_ID = $outputs.clientId.value
+  $env:DEVICE_CODE_LAB_APP_OBJECT_ID = $outputs.applicationObjectId.value
+  $env:DEVICE_CODE_LAB_SP_OBJECT_ID = $outputs.servicePrincipalId.value
+  $env:DEVICE_CODE_LAB_UNIQUE_NAME = $outputs.uniqueName.value
+  $env:DEVICE_CODE_LAB_GRANT_ID = $outputs.delegatedPermissionGrantId.value
+  $env:AZURE_TENANT_ID = $outputs.deploymentTenantId.value
+  $env:DEVICE_CODE_LAB_USER_OBJECT_ID = $outputs.expectedLabUserObjectId.value
+  $env:DEVICE_CODE_LAB_RECEIPT = Join-Path $PWD ".device-code-app-$($outputs.clientId.value).json"
+  $outputs | ConvertTo-Json -Depth 10 | Out-File -FilePath $env:DEVICE_CODE_LAB_RECEIPT -NoClobber -Encoding utf8NoBOM -ErrorAction Stop
+  $env:DEVICE_CODE_LAB_RECEIPT_HASH = (Get-FileHash -LiteralPath $env:DEVICE_CODE_LAB_RECEIPT -Algorithm SHA256).Hash
 }
-
-$outputs = $deployment.properties.outputs
-$env:DEVICE_CODE_LAB_CLIENT_ID = $outputs.clientId.value
-$env:DEVICE_CODE_LAB_APP_OBJECT_ID = $outputs.applicationObjectId.value
-$env:DEVICE_CODE_LAB_SP_OBJECT_ID = $outputs.servicePrincipalId.value
-$env:DEVICE_CODE_LAB_UNIQUE_NAME = $outputs.uniqueName.value
-$env:DEVICE_CODE_LAB_GRANT_ID = $outputs.delegatedPermissionGrantId.value
-$env:AZURE_TENANT_ID = $outputs.deploymentTenantId.value
-$env:DEVICE_CODE_LAB_USER_OBJECT_ID = $outputs.expectedLabUserObjectId.value
-$env:DEVICE_CODE_LAB_RECEIPT = Join-Path $PWD ".device-code-app-$($outputs.clientId.value).json"
-$outputs | ConvertTo-Json -Depth 10 | Out-File -FilePath $env:DEVICE_CODE_LAB_RECEIPT -NoClobber -Encoding utf8NoBOM
-$env:DEVICE_CODE_LAB_RECEIPT_HASH = (Get-FileHash -LiteralPath $env:DEVICE_CODE_LAB_RECEIPT -Algorithm SHA256).Hash
 ```
 
 Prefer synthetic replay. For optional live validation, retain the private deployment outputs and a separate trusted copy of their digest through cleanup. The verifier checks tenant, client, dedicated signed-in user and owner before authorization. A hash only detects edits if the reference digest is protected separately. Retain the deployment name and all identifiers.
@@ -410,7 +426,7 @@ $env:DEVICE_CODE_LAB_USER = "device-code-lab-user@contoso.com"
 The checker refuses a tenant-wide fallback. It requires the client ID and user
 UPN, preserves KQL line breaks so `//` comments cannot break the query, derives
 both previews from the tracked Sentinel KQL, and optionally lists incidents
-whose `relatedAnalyticRuleIds` contain the exact two deterministic rule IDs.
+whose `relatedAnalyticRuleIds` include either of the two exact rule resource IDs.
 Provide the expected subscription and tenant IDs, resource group and workspace name to enable incident lookup. This verifies the workspace customer ID against the full resource ID in the tenant. Rule-linked incidents can include other identities. Both historical previews apply `-LookbackHours` to event time and ingestion freshness. These broader previews can include evidence outside an individual scheduled run. The deployment keeps its 15-minute freshness gate. An optional run marker further restricts the app/user pair. Marker-only mismatches appear as a separate unverified count.
 
 Empty results are not command success failures. Ingestion and scheduled-rule
@@ -554,7 +570,7 @@ remain unchanged for lifecycle ownership compatibility.
   verify a dedicated non-admin user before explicitly using the bypass.
 - **No `50199` row:** the poll-first sequence improves observability but cannot
   guarantee a particular tenant error code.
-- **No incident:** rules are disabled by default. First verify raw `SigninLogs`,
+- **No incident:** rules are disabled by default. First verify both `SigninLogs` and `AADNonInteractiveUserSignInLogs`,
   then the scoped query previews, then explicit rule enablement and scheduling.
 - **Defender hunt has no rows:** verify that the named product, license,
   connector, and table are present before treating an empty result as evidence.
