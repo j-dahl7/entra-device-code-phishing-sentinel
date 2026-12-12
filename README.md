@@ -331,7 +331,7 @@ Sign Azure CLI in as the same dedicated non-admin user that will approve the
 browser code:
 
 ```powershell
-az login --tenant $env:AZURE_TENANT_ID
+az login --tenant $env:AZURE_TENANT_ID --allow-no-subscriptions
 ./scripts/run-device-code-telemetry-test.ps1 -Confirm
 ```
 
@@ -352,7 +352,10 @@ response. Use a boring, dedicated lab account.
 
 ### 4. Check ingestion
 
-Set the exact workspace, app, and user scope:
+Switch back to an operator with workspace query access, such as Log Analytics
+Reader, before using the checker. The dedicated test user needs no workspace
+role. For incident lookup the operator also needs permission to read Sentinel
+incidents. Set the exact workspace, app, and user scope:
 
 ```powershell
 $env:SENTINEL_WORKSPACE_ID = "<log-analytics-workspace-guid>"
@@ -367,7 +370,7 @@ The checker refuses a tenant-wide fallback. It requires the client ID and user
 UPN, preserves KQL line breaks so `//` comments cannot break the query, derives
 both previews from the tracked Sentinel KQL, and optionally lists incidents
 whose `relatedAnalyticRuleIds` contain the exact two deterministic rule IDs.
-Provide the expected subscription and tenant IDs, resource group and workspace name to enable incident lookup. This verifies the workspace customer ID against the full resource ID in the tenant. Rule-linked incidents can include other identities. Both previews keep their 15-minute freshness gate. An optional run marker further restricts the app/user pair. Marker-only mismatches appear as a separate unverified count.
+Provide the expected subscription and tenant IDs, resource group and workspace name to enable incident lookup. This verifies the workspace customer ID against the full resource ID in the tenant. Rule-linked incidents can include other identities. Both historical previews apply `-LookbackHours` to event time and ingestion freshness. These broader previews can include evidence outside an individual scheduled run. The deployment keeps its 15-minute freshness gate. An optional run marker further restricts the app/user pair. Marker-only mismatches appear as a separate unverified count.
 
 Empty results are not command success failures. Ingestion and scheduled-rule
 execution can lag, and disabled rules never create incidents.
