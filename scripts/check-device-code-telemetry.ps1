@@ -127,6 +127,14 @@ function Get-ScopedRuleQuery {
     ('| where TimeGenerated > ago({0}h)' -f $LookbackHours),
     ('| where {0};' -f $ScopePredicate)
   ) -join [Environment]::NewLine
+  if ($source -match '\bAADNonInteractiveUserSignInLogs\b') {
+    $source = [regex]::Replace($source, '\bAADNonInteractiveUserSignInLogs\b', 'ScopedNonInteractive')
+    $prefix += [Environment]::NewLine + (@(
+      'let ScopedNonInteractive = AADNonInteractiveUserSignInLogs',
+      ('| where TimeGenerated > ago({0}h)' -f $LookbackHours),
+      ('| where {0};' -f $ScopePredicate)
+    ) -join [Environment]::NewLine)
+  }
   return $prefix + [Environment]::NewLine + $source
 }
 

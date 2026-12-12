@@ -69,7 +69,10 @@ The lifecycle intentionally fails closed:
 - PowerShell 7 or newer. The shared transport invokes native Azure CLI with argument boundaries preserved; the Windows MSI installation must include its adjacent bundled `python.exe`.
 - Azure CLI, the Azure CLI `log-analytics` extension for the checker, and Bicep
   0.36.1 or newer.
-- A Sentinel-enabled Log Analytics workspace receiving Entra `SigninLogs`.
+- A Sentinel-enabled Log Analytics workspace receiving both Entra
+  [SigninLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/signinlogs)
+  and [AADNonInteractiveUserSignInLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadnoninteractiveusersigninlogs).
+  Verify access to both tables before testing Rule 1.
 - Permission such as Microsoft Sentinel Contributor on the target workspace
   resource group.
 - For the optional app, permission to create an application and service
@@ -89,6 +92,8 @@ The lifecycle intentionally fails closed:
   such as Cloud Application Administrator or Application Administrator.
 - Microsoft Entra ID P2 for `EntraIdSignInEvents` and the applicable Defender
   products/connectors for `UrlClickEvents` and `CloudAppEvents`.
+  Run the hunts in [Defender advanced hunting with the Sentinel workspace onboarded](https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender).
+  Standalone XDR data lacks the sign-in protocol evidence required by these hunts.
 
 The Microsoft Graph Bicep v1.0 extension pinned in `infra/bicepconfig.json`
 has been generally available since July 2025 and requires Bicep 0.36.1 or
@@ -111,9 +116,13 @@ https://learn.microsoft.com/graph/templates/bicep/whats-new
 
 ## Detection accuracy guardrails
 
-- `50199 -> 0` is a correlation signal, not proof of device-code phishing.
-  Join it with protocol, immutable app ID, non-empty correlation/session
-  context, URL-click timing, or post-token behavior.
+- Rule 1 requires `AuthenticationProtocol` equal to `deviceCode` on both
+  the 50199 interrupt and the success. It combines interactive and
+  non-interactive records and accepts numeric zero or the explicit
+  `Success` result. The tenant, user object, client and correlation IDs
+  must all match within five minutes. A session mismatch excludes the pair
+  when both records supply a session ID. This establishes a protocol
+  correlation. A legitimate device sign-in can also match.
 - Application display names are attacker-controlled. Azure CLI and Azure
   PowerShell are public clients, not default detection exceptions. Rule 1 keeps
   every matching 50199-to-success correlation regardless of application ID.
@@ -130,8 +139,16 @@ https://learn.microsoft.com/graph/templates/bicep/whats-new
   rule establishes compromise from this correlation alone.
 - Microsoft Authentication Broker is not a default exception. Require a
   documented broker/device-registration use case and compensating controls.
-- The Sentinel joins prefer `UserId` and fall back to normalized UPN only when
-  the object ID is absent.
+- Rule 1 requires an immutable user ID. Rule 2 remains a broader inventory
+  signal and can use a UPN fallback for correlation. Review its matches
+  separately before attributing a protocol.
+- The [XDR sign-in schema](https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-entraidsigninevents-table)
+  does not document `AuthenticationProtocol`. Each XDR hunt corroborates
+  both sign-in events with matching Sentinel protocol records by tenant,
+  user, client, correlation ID and result within two minutes of each event.
+  Both XDR records require the same nonempty session ID. Missing protocol
+  evidence, conflicting sessions, delayed data or mismatched identifiers
+  can remove a match. An empty query result cannot establish absence.
 - The mailbox hunt joins `EntraIdSignInEvents.AccountObjectId` to
   `CloudAppEvents.AccountObjectId`. It does not assume that
   `CloudAppEvents.AccountId` is a UPN.
@@ -152,13 +169,37 @@ the two deployed rules. These checks validate the documented mapping and query
 syntax/types offline; they do not establish that every tenant emits that shape
 or that a new device registration was observed.
 
+## Report-only Conditional Access example
+
+[Review the pilot policy](examples/device-code-report-only.json) in a private
+copy. The placeholders deliberately prevent direct use. No script deploys this
+policy. It models the impact of blocking device code across applications only
+for one reviewed pilot group. Keep the state
+`enabledForReportingButNotEnforced` and examine the report-only results.
+
+Have the identity owner verify the pilot group, all emergency access accounts,
+and any dedicated exception group by immutable object ID. Replace both emergency
+account placeholders and include every additional recovery account. Confirm the
+recovery path independently. If there are no approved exceptions, use an empty
+`excludeGroups` array. Otherwise record a named owner, business reason and
+expiry for each exception, review nested membership, and recheck before every
+assessment. Avoid broad user, client or administrative exclusions. Keep tenant
+identifiers out of this repository.
+
+Compare expected pilot activity and legitimate device workflows with actual
+report-only outcomes. Missing evidence or unclear recovery access requires
+review. Enforcement is outside this example. See Microsoft's
+[device code guidance](https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-block-authentication-flows),
+[policy states](https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccesspolicy?view=graph-rest-1.0)
+and [authentication flow schema](https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccessauthenticationflows?view=graph-rest-1.0).
+
 ## Queries
 
 ### Sentinel
 
 | File | Purpose |
 |---|---|
-| `kql/sentinel/01-device-code-50199-to-success.kql` | Non-empty user/correlation join from 50199 to success |
+| `kql/sentinel/01-device-code-50199-to-success.kql` | Device code on both sides of a tenant, user, client and correlation ID match |
 | `kql/sentinel/02-unapproved-device-code-client.kql` | Unapproved exact app/user/IP contexts, plus approved contexts with risk or unavailable risk data |
 | `kql/sentinel/05-device-code-inventory.kql` | 30-day client inventory for tuning |
 
@@ -218,7 +259,7 @@ display name, ownership suffix, and disabled state. Keep that file. It is the
 local proof that permits an owned rerun and partial-cleanup recovery. Do not
 copy it to another subscription, tenant, resource group, or workspace.
 
-After validating `SigninLogs` availability, running both KQL files manually,
+After validating both Entra sign-in tables, running both KQL files manually,
 and tuning exact app/user/IP context exceptions, explicitly enable the rules:
 
 ```powershell

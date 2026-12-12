@@ -1,3 +1,19 @@
+// Requires the two Sentinel tables in Defender advanced hunting. ErrorCode alone
+// cannot establish protocol. Match each side against its Entra sign-in record.
+let ProtocolEvidence =
+    union SigninLogs, AADNonInteractiveUserSignInLogs
+    | where TimeGenerated > ago(24h) and AuthenticationProtocol =~ "deviceCode"
+    | project TenantKey = tolower(AADTenantId), AccountObjectId = tolower(UserId), ClientKey = tolower(AppId),
+        CorrelationId, EvidenceSessionId = SessionId, EvidenceTime = TimeGenerated, EvidenceResult = iff(ResultType =~ "Success", "0", tostring(ResultType))
+    | where isnotempty(TenantKey) and isnotempty(AccountObjectId) and isnotempty(ClientKey) and isnotempty(CorrelationId);
+let ConfirmedSignins =
+    EntraIdSignInEvents
+    | where Timestamp > ago(24h) and ErrorCode in (50199, 0)
+    | extend TenantKey = tolower(TenantId), AccountObjectId = tolower(AccountObjectId),
+        ClientKey = tolower(ApplicationId), EvidenceResult = tostring(ErrorCode)
+    | join kind=inner ProtocolEvidence on TenantKey, AccountObjectId, ClientKey, CorrelationId, EvidenceResult
+    | where Timestamp between (EvidenceTime - 2m .. EvidenceTime + 2m)
+    | where isnotempty(SessionId) and (isempty(EvidenceSessionId) or SessionId == EvidenceSessionId);
 let ClickToSigninWindow = 7m;
 let InterruptToSuccessWindow = 5m;
 let SuspiciousClicks =
@@ -18,29 +34,27 @@ let SuspiciousClicks =
     | project ClickTime = Timestamp, AccountUpn,
         Url, UrlChain, NetworkMessageId, ActionType, ClickedThrough;
 let DeviceCodeInterrupts =
-    EntraIdSignInEvents
-    | where Timestamp > ago(24h)
+    ConfirmedSignins
     | where ErrorCode == 50199
     | extend AccountUpn = tolower(AccountUpn)
     | where isnotempty(AccountUpn) and isnotempty(SessionId)
-    | project InterruptTime = Timestamp, AccountUpn, SessionId;
+    | project InterruptTime = Timestamp, AccountUpn, SessionId, TenantKey, AccountObjectId, ClientKey, CorrelationId;
 let DeviceCodeSuccesses =
-    EntraIdSignInEvents
-    | where Timestamp > ago(24h)
+    ConfirmedSignins
     | where ErrorCode == 0
     | extend AccountUpn = tolower(AccountUpn)
     | where isnotempty(AccountUpn) and isnotempty(SessionId)
-    | project SuccessTime = Timestamp, AccountUpn, SessionId,
+    | project SuccessTime = Timestamp, AccountUpn, SessionId, TenantKey, AccountObjectId, ClientKey, CorrelationId,
         IPAddress, Application, ApplicationId, RiskLevelAggregated;
 let DeviceCodeSignins =
     DeviceCodeInterrupts
-    | join kind=inner DeviceCodeSuccesses on AccountUpn, SessionId
+    | join kind=inner DeviceCodeSuccesses on AccountUpn, SessionId, TenantKey, AccountObjectId, ClientKey, CorrelationId
     | where SuccessTime between (InterruptTime .. InterruptTime + InterruptToSuccessWindow)
     | summarize FirstInterrupt=min(InterruptTime), FirstSignin=min(SuccessTime),
         LastSignin=max(SuccessTime), IPs=make_set(IPAddress, 10),
         Apps=make_set(Application, 10), AppIds=make_set(ApplicationId, 10),
         RiskLevels=make_set(RiskLevelAggregated, 10)
-        by AccountUpn, SessionId;
+        by AccountUpn, SessionId, TenantKey, AccountObjectId, ClientKey, CorrelationId;
 SuspiciousClicks
 | join kind=inner DeviceCodeSignins on AccountUpn
 | where FirstSignin between (ClickTime .. ClickTime + ClickToSigninWindow)

@@ -1,30 +1,42 @@
+// Requires the two Sentinel tables in Defender advanced hunting. ErrorCode alone
+// cannot establish protocol. Match each side against its Entra sign-in record.
+let ProtocolEvidence =
+    union SigninLogs, AADNonInteractiveUserSignInLogs
+    | where TimeGenerated > ago(24h) and AuthenticationProtocol =~ "deviceCode"
+    | project TenantKey = tolower(AADTenantId), AccountObjectId = tolower(UserId), ClientKey = tolower(AppId),
+        CorrelationId, EvidenceSessionId = SessionId, EvidenceTime = TimeGenerated, EvidenceResult = iff(ResultType =~ "Success", "0", tostring(ResultType))
+    | where isnotempty(TenantKey) and isnotempty(AccountObjectId) and isnotempty(ClientKey) and isnotempty(CorrelationId);
+let ConfirmedSignins =
+    EntraIdSignInEvents
+    | where Timestamp > ago(24h) and ErrorCode in (50199, 0)
+    | extend TenantKey = tolower(TenantId), AccountObjectId = tolower(AccountObjectId),
+        ClientKey = tolower(ApplicationId), EvidenceResult = tostring(ErrorCode)
+    | join kind=inner ProtocolEvidence on TenantKey, AccountObjectId, ClientKey, CorrelationId, EvidenceResult
+    | where Timestamp between (EvidenceTime - 2m .. EvidenceTime + 2m)
+    | where isnotempty(SessionId) and (isempty(EvidenceSessionId) or SessionId == EvidenceSessionId);
 let Window = 2h;
 let DeviceCodeInterrupts =
-    EntraIdSignInEvents
-    | where Timestamp > ago(24h)
+    ConfirmedSignins
     | where ErrorCode == 50199
-    | extend AccountObjectId = tolower(AccountObjectId)
     | where isnotempty(AccountObjectId) and isnotempty(SessionId)
-    | project AccountObjectId, AccountUpn = tolower(AccountUpn), SessionId,
+    | project TenantKey, ClientKey, CorrelationId, AccountObjectId, AccountUpn = tolower(AccountUpn), SessionId,
         InterruptTime = Timestamp;
 let DeviceCodeSuccesses =
-    EntraIdSignInEvents
-    | where Timestamp > ago(24h)
+    ConfirmedSignins
     | where ErrorCode == 0
-    | extend AccountObjectId = tolower(AccountObjectId)
     | where isnotempty(AccountObjectId) and isnotempty(SessionId)
-    | project AccountObjectId, SessionId, DeviceCodeTime = Timestamp,
+    | project TenantKey, ClientKey, CorrelationId, AccountObjectId, SessionId, DeviceCodeTime = Timestamp,
         SignInIP = IPAddress, Application, ApplicationId;
 let SuspiciousDeviceCodeSessions =
     DeviceCodeInterrupts
-    | join kind=inner DeviceCodeSuccesses on AccountObjectId, SessionId
+    | join kind=inner DeviceCodeSuccesses on AccountObjectId, SessionId, TenantKey, ClientKey, CorrelationId
     | where DeviceCodeTime between (InterruptTime .. InterruptTime + 5m)
     | summarize DeviceCodeTime=max(DeviceCodeTime),
         FirstInterrupt=min(InterruptTime),
         SignInIPs=make_set(SignInIP, 10),
         Apps=make_set(Application, 10),
         AppIds=make_set(ApplicationId, 10)
-        by AccountObjectId, AccountUpn, SessionId;
+        by AccountObjectId, AccountUpn, SessionId, TenantKey, ClientKey, CorrelationId;
 CloudAppEvents
 | where Timestamp > ago(24h)
 | where AccountDisplayName =~ "Device Registration Service"

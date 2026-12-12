@@ -13,7 +13,9 @@ class ClientContextTests(unittest.TestCase):
                 source = (ROOT / "kql" / name).read_text(encoding="utf-8")
                 self.assertNotIn("ApprovedDeviceCodeAppIds", source)
                 self.assertNotRegex(source, r"(?m)^\| where .*AppId")
-                self.assertIn("join kind=inner Successes on UserKey, CorrelationId", source)
+                self.assertIn("join kind=inner Successes on UserKey, CorrelationId, TenantKey, ClientKey", source)
+                self.assertIn('where AuthenticationProtocol =~ "deviceCode"', source)
+                self.assertNotIn('ResultDescription has "50199"', source)
                 self.assertIn("where SuccessTime between (InterruptTime .. InterruptTime + Window)", source)
 
     def test_context_query_requires_all_three_keys_and_explicit_clear_risk(self):
