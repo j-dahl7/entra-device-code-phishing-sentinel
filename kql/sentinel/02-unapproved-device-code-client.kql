@@ -9,7 +9,8 @@ let Lookback = 1h;
 let Window = 5m;
 let Freshness = 15m;
 let ContextSigninLogs = SigninLogs
-    | extend EventIngested = coalesce(ingestion_time(), TimeGenerated)
+    // One event time for every branch, so the same sign-in is not counted twice below.
+    | extend EventIngested = coalesce(ingestion_time(), TimeGenerated), EventTime = coalesce(CreatedDateTime, TimeGenerated)
     | extend ImmutableUserId = tolower(tostring(column_ifexists("UserId", ""))),
         RiskDuring = tostring(column_ifexists("RiskLevelDuringSignIn", "")),
         RiskAggregated = tostring(column_ifexists("RiskLevelAggregated", "")),
@@ -22,7 +23,7 @@ let DirectDeviceCodeEvents =
     | where TimeGenerated > ago(Lookback)
     | extend AuthProtocol = tostring(column_ifexists("AuthenticationProtocol", ""))
     | where AuthProtocol =~ "deviceCode" or ResultDescription has "device code"
-    | project TimeGenerated, EventIngested, UserPrincipalName, ImmutableUserId, IPAddress, AppDisplayName, AppId, RiskContextClear;
+    | project TimeGenerated = EventTime, EventIngested, UserPrincipalName, ImmutableUserId, IPAddress, AppDisplayName, AppId, RiskContextClear;
 let Interrupts =
     ContextSigninLogs
     | where TimeGenerated > ago(Lookback)
@@ -31,7 +32,7 @@ let Interrupts =
     | extend UserKey = tolower(tostring(column_ifexists("UserId", "")))
     | extend UserKey = iff(isempty(UserKey), tolower(UserPrincipalName), UserKey)
     | where isnotempty(UserKey) and isnotempty(CorrelationId)
-    | project InterruptTime = TimeGenerated, InterruptIngested = EventIngested, UserKey, CorrelationId, InterruptRiskContextClear = RiskContextClear;
+    | project InterruptTime = EventTime, InterruptIngested = EventIngested, UserKey, CorrelationId, InterruptRiskContextClear = RiskContextClear;
 let CorrelatedSuccesses =
     ContextSigninLogs
     | where TimeGenerated > ago(Lookback)
@@ -40,7 +41,7 @@ let CorrelatedSuccesses =
     | extend UserKey = tolower(tostring(column_ifexists("UserId", "")))
     | extend UserKey = iff(isempty(UserKey), tolower(UserPrincipalName), UserKey)
     | where isnotempty(UserKey) and isnotempty(CorrelationId)
-    | project SuccessTime = TimeGenerated, EventIngested, UserKey, UserPrincipalName,
+    | project SuccessTime = EventTime, EventIngested, UserKey, UserPrincipalName,
         CorrelationId, ImmutableUserId, IPAddress, AppDisplayName, AppId, RiskContextClear;
 let DeviceCodeLikeEvents =
     Interrupts

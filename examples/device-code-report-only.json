@@ -8,7 +8,7 @@
         "<reviewed-emergency-access-user-1-object-id>",
         "<reviewed-emergency-access-user-2-object-id>"
       ],
-      "excludeGroups": ["<reviewed-time-limited-exceptions-group-object-id>"]
+      "excludeGroups": ["<reviewed-exceptions-group-object-id>"]
     },
     "applications": {
       "includeApplications": ["All"]

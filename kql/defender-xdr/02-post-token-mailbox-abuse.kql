@@ -2,19 +2,22 @@
 // cannot establish protocol. Match each side against its Entra sign-in record.
 let ProtocolEvidence =
     union SigninLogs, AADNonInteractiveUserSignInLogs
-    | where TimeGenerated > ago(24h) and AuthenticationProtocol =~ "deviceCode"
+    | where TimeGenerated > ago(48h) and AuthenticationProtocol =~ "deviceCode"
     | project TenantKey = tolower(AADTenantId), AccountObjectId = tolower(UserId), ClientKey = tolower(AppId),
-        CorrelationId, EvidenceSessionId = SessionId, EvidenceTime = TimeGenerated, EvidenceResult = iff(ResultType =~ "Success", "0", tostring(ResultType))
+        CorrelationId, EvidenceSessionId = SessionId, EvidenceTime = coalesce(CreatedDateTime, TimeGenerated), EvidenceResult = iff(ResultType =~ "Success", "0", tostring(ResultType))
     | where isnotempty(TenantKey) and isnotempty(AccountObjectId) and isnotempty(ClientKey) and isnotempty(CorrelationId);
 let ConfirmedSignins =
     EntraIdSignInEvents
-    | where Timestamp > ago(24h) and ErrorCode in (50199, 0)
+    | where Timestamp > ago(48h) and ErrorCode in (50199, 0)
     | extend TenantKey = tolower(TenantId), AccountObjectId = tolower(AccountObjectId),
         ClientKey = tolower(ApplicationId), EvidenceResult = tostring(ErrorCode)
     | join kind=inner ProtocolEvidence on TenantKey, AccountObjectId, ClientKey, CorrelationId, EvidenceResult
     | where Timestamp between (EvidenceTime - 2m .. EvidenceTime + 2m)
     | where isnotempty(SessionId) and (isempty(EvidenceSessionId) or SessionId == EvidenceSessionId);
-let Window = 60m;
+// Rule and setting changes can follow hours after the sign-in. Mail reads are common,
+// so they count only in the first hour.
+let ChangeWindow = 24h;
+let AccessWindow = 60m;
 let DeviceCodeInterrupts =
     ConfirmedSignins
     | where ErrorCode == 50199
@@ -48,7 +51,7 @@ CloudAppEvents
 | extend AccountObjectId = tolower(AccountObjectId)
 | where isnotempty(AccountObjectId)
 | join kind=inner SuspiciousDeviceCodeSessions on AccountObjectId
-| where Timestamp between (DeviceCodeTime .. DeviceCodeTime + Window)
+| where Timestamp between (DeviceCodeTime .. DeviceCodeTime + iff(ActionType == "MailItemsAccessed", AccessWindow, ChangeWindow))
 | project Timestamp, DeviceCodeTime, FirstInterrupt, AccountObjectId,
     AccountUpn, SessionId, ActionType, IPAddress, UserAgent, RawEventData
 | order by Timestamp desc
