@@ -1,12 +1,15 @@
 SigninLogs
 | where TimeGenerated > ago(30d)
 | extend AuthProtocol = tostring(column_ifexists("AuthenticationProtocol", ""))
-| extend Result = tostring(ResultType)
-| where AuthProtocol =~ "deviceCode"
-    or ResultDescription has "device code"
-    or Result == "50199"
-| summarize Events=count(), Users=dcount(UserPrincipalName), IPs=dcount(IPAddress),
-    FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated),
-    SampleUsers=make_set(UserPrincipalName, 10), SampleIPs=make_set(IPAddress, 10)
-    by AppDisplayName, AppId
+| extend TransferMethod = tostring(column_ifexists("OriginalTransferMethod", ""))
+| extend Evidence = case(
+    AuthProtocol =~ "deviceCode", "Device code protocol",
+    TransferMethod =~ "deviceCodeFlow", "Device code origin",
+    ResultDescription contains "device code", "Description only",
+    ResultType == "50199", "Interrupt only",
+    "")
+| where isnotempty(Evidence)
+| summarize Events=count(), Successes=countif(ResultType == "0"),
+            Users=dcount(UserPrincipalName), IPs=dcount(IPAddress)
+    by AppDisplayName, AppId, Evidence
 | order by Events desc

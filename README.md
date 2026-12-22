@@ -186,7 +186,9 @@ and any dedicated exception group by immutable object ID. Replace both emergency
 account placeholders and include every additional recovery account. Confirm the
 recovery path independently. If there are no approved exceptions, use an empty
 `excludeGroups` array. Otherwise record a named owner, business reason and
-expiry for each exception, review nested membership, and recheck before every
+review date for each exception, and an expiry for temporary ones. Microsoft
+recommends a [persistent exception group](https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-teams-devices-device-code-flow)
+for Teams device accounts. Review nested membership, and recheck before every
 assessment. Avoid broad user, client or administrative exclusions. Keep tenant
 identifiers out of this repository.
 
@@ -205,14 +207,14 @@ and [authentication flow schema](https://learn.microsoft.com/en-us/graph/api/res
 |---|---|
 | `kql/sentinel/01-device-code-50199-to-success.kql` | Device code on both sides of a tenant, user, client and correlation ID match |
 | `kql/sentinel/02-unapproved-device-code-client.kql` | Unapproved exact app/user/IP contexts, plus approved contexts with risk or unavailable risk data |
-| `kql/sentinel/05-device-code-inventory.kql` | 30-day client inventory for tuning |
+| `kql/sentinel/05-device-code-inventory.kql` | 30-day inventory that separates device-code records from tracked sessions and weaker clues |
 
 ### Defender XDR
 
 | File | Purpose |
 |---|---|
 | `kql/defender-xdr/01-url-click-to-device-code-auth.kql` | URL click, interrupt, and later success in bounded windows |
-| `kql/defender-xdr/02-post-token-mailbox-abuse.kql` | Object-ID correlation to Exchange activity |
+| `kql/defender-xdr/02-post-token-mailbox-abuse.kql` | Object-ID correlation to Exchange activity: rule and mailbox changes for 24 hours after the sign-in, mail access for one hour |
 | `kql/defender-xdr/03-device-registration-after-device-code.kql` | Object-ID correlation to tenant-validated registration fields |
 
 ### Synthetic replay

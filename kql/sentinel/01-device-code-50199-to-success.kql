@@ -15,12 +15,12 @@ let DeviceCodeEvents =
 let Interrupts =
     DeviceCodeEvents
     | where Result == "50199"
-    | project InterruptTime = TimeGenerated, InterruptIngested = EventIngested, UserKey, UserPrincipalName,
+    | project InterruptTime = coalesce(CreatedDateTime, TimeGenerated), InterruptIngested = EventIngested, UserKey, UserPrincipalName,
         CorrelationId, TenantKey, ClientKey, SessionId, IPAddress, AppDisplayName, AppId, UserAgent;
 let Successes =
     DeviceCodeEvents
     | where Result == "0"
-    | project SuccessTime = TimeGenerated, SuccessIngested = EventIngested, UserKey, CorrelationId, TenantKey, ClientKey,
+    | project SuccessTime = coalesce(CreatedDateTime, TimeGenerated), SuccessIngested = EventIngested, UserKey, CorrelationId, TenantKey, ClientKey,
         SuccessSessionId = SessionId, SuccessIP = IPAddress,
         SuccessApp = AppDisplayName, SuccessAppId = AppId,
         SuccessUserAgent = UserAgent;

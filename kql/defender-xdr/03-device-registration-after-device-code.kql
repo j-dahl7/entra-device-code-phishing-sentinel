@@ -4,7 +4,7 @@ let ProtocolEvidence =
     union SigninLogs, AADNonInteractiveUserSignInLogs
     | where TimeGenerated > ago(24h) and AuthenticationProtocol =~ "deviceCode"
     | project TenantKey = tolower(AADTenantId), AccountObjectId = tolower(UserId), ClientKey = tolower(AppId),
-        CorrelationId, EvidenceSessionId = SessionId, EvidenceTime = TimeGenerated, EvidenceResult = iff(ResultType =~ "Success", "0", tostring(ResultType))
+        CorrelationId, EvidenceSessionId = SessionId, EvidenceTime = coalesce(CreatedDateTime, TimeGenerated), EvidenceResult = iff(ResultType =~ "Success", "0", tostring(ResultType))
     | where isnotempty(TenantKey) and isnotempty(AccountObjectId) and isnotempty(ClientKey) and isnotempty(CorrelationId);
 let ConfirmedSignins =
     EntraIdSignInEvents

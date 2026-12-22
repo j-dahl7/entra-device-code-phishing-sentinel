@@ -228,13 +228,26 @@ class StaticSafetyContractTests(unittest.TestCase):
             KQL / "defender-xdr" / "01-url-click-to-device-code-auth.kql"
         )
         self.assertNotIn("has_any", source)
-        self.assertEqual(source.count('contains "microsoft.com/devicelogin"'), 2)
-        self.assertEqual(
-            source.count(
-                'contains "login.microsoftonline.com/common/oauth2/deviceauth"'
-            ),
-            2,
-        )
+        for address in (
+            "microsoft.com/devicelogin",
+            "login.microsoft.com/device",
+            "aka.ms/devicelogin",
+            "login.microsoftonline.com/common/oauth2/deviceauth",
+        ):
+            with self.subTest(address=address):
+                self.assertEqual(source.count(f'contains "{address}"'), 2)
+
+    def test_queries_compare_sign_in_times(self):
+        for name, count in {
+            "sentinel/01-device-code-50199-to-success.kql": 2,
+            "sentinel/02-unapproved-device-code-client.kql": 1,
+            "defender-xdr/01-url-click-to-device-code-auth.kql": 1,
+            "defender-xdr/02-post-token-mailbox-abuse.kql": 1,
+            "defender-xdr/03-device-registration-after-device-code.kql": 1,
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(read(KQL / name).count("coalesce(CreatedDateTime, TimeGenerated)"), count)
+        self.assertEqual(read(KQL / "sentinel/02-unapproved-device-code-client.kql").count("= EventTime"), 3)
 
     def test_defender_joins_use_immutable_object_ids_where_available(self):
         mailbox = read(KQL / "defender-xdr" / "02-post-token-mailbox-abuse.kql")
