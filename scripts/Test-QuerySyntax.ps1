@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$KustoAssembly)
 $ErrorActionPreference = 'Stop'
 Add-Type -Path $KustoAssembly
-$schema = '(TimeGenerated:datetime,AADTenantId:string,UserPrincipalName:string,UserId:string,IPAddress:string,AppDisplayName:string,AppId:string,UserAgent:string,CorrelationId:string,SessionId:string,ResultType:string,ResultDescription:string,AuthenticationProtocol:string,RiskLevelDuringSignIn:string,RiskLevelAggregated:string,RiskState:string)'
+$schema = '(TimeGenerated:datetime,CreatedDateTime:datetime,AADTenantId:string,UserPrincipalName:string,UserId:string,IPAddress:string,AppDisplayName:string,AppId:string,UserAgent:string,CorrelationId:string,SessionId:string,ResultType:string,ResultDescription:string,AuthenticationProtocol:string,RiskLevelDuringSignIn:string,RiskLevelAggregated:string,RiskState:string)'
 $table = [Kusto.Language.Symbols.TableSymbol]::new('SigninLogs', $schema, 'Synthetic documented SigninLogs schema')
 $noninteractive = [Kusto.Language.Symbols.TableSymbol]::new('AADNonInteractiveUserSignInLogs', $schema, 'Synthetic non-interactive sign-ins')
 $clicks = [Kusto.Language.Symbols.TableSymbol]::new('UrlClickEvents', '(Timestamp:datetime,Url:string,ActionType:string,AccountUpn:string,UrlChain:string,NetworkMessageId:string,IsClickedThrough:bool)', 'Documented URL click columns')
@@ -29,6 +29,7 @@ if (@($literal.GetDiagnostics()).Count) { throw 'Checker literal failed semantic
 $files = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../kql/defender-xdr') -Filter '*.kql')
 if ($files.Count -ne 3) { throw 'Expected all three Defender hunts.' }
 $files += Get-Item (Join-Path $PSScriptRoot '../kql/sample-data/device-code-phishing-replay.kql')
+$files += Get-Item (Join-Path $PSScriptRoot '../kql/sentinel/05-device-code-inventory.kql')
 foreach ($file in $files) {
   $query = Get-Content -LiteralPath $file.FullName -Raw
   $code = [Kusto.Language.KustoCode]::ParseAndAnalyze($query, $state, [Kusto.Language.Utils.CancellationToken]::new())
@@ -40,4 +41,4 @@ foreach ($file in $files) {
     throw 'The registration hunt omitted its immutable user identity.'
   }
 }
-Write-Host 'PASS: two deployed rules, three hunts, the synthetic replay and checker literal bind offline.'
+Write-Host 'PASS: two deployed rules, three hunts, the inventory query, the synthetic replay and checker literal bind offline.'

@@ -58,5 +58,5 @@ class ProtocolEvidenceTests(unittest.TestCase):
         self.assertEqual(len(set(users["excludeUsers"])), 2)
         for user in users["excludeUsers"]:
             self.assertRegex(user, "^<reviewed-emergency-access-user-[12]-object-id>$")
-        self.assertEqual(users["excludeGroups"], ["<reviewed-time-limited-exceptions-group-object-id>"])
+        self.assertEqual(users["excludeGroups"], ["<reviewed-exceptions-group-object-id>"])
         self.assertEqual(policy["grantControls"], {"operator": "OR", "builtInControls": ["block"]})
